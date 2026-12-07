@@ -484,10 +484,11 @@ impl Renderer {
             app.fan_color,
         );
 
-        let title_px = 22.0 * s;
-        let title_max_w = circle_safe_width(size, 118.0 * s, 14.0 * s);
+        let title_px = 21.0 * s;
+        // Measure against the upper/lower title band chord with extra padding so lines never touch the inner ring
+        let title_max_w = circle_safe_width(size, 84.0 * s, 26.0 * s);
         let title_lines = self.wrap_text_to_width(&info.title, title_px, title_max_w, 3);
-        let line_step = 26.0 * s;
+        let line_step = 25.0 * s;
         let total_h = (title_lines.len().saturating_sub(1)) as f32 * line_step;
         let base_y = 114.0 * s - total_h / 2.0;
         for (i, line) in title_lines.iter().enumerate() {
@@ -968,6 +969,57 @@ impl Renderer {
             });
         }
     }
+}
+
+/// Apply circular bezel mask with a subtle dark metallic Kraken ring for README screenshots.
+pub fn render_bezel_frame(rgb: &RgbImage) -> RgbaImage {
+    let (w, h) = rgb.dimensions();
+    let pad = 12u32;
+    let out_w = w + pad * 2;
+    let out_h = h + pad * 2;
+    let cx = out_w as f32 / 2.0;
+    let cy = out_h as f32 / 2.0;
+    let inner_r = (w.min(h) as f32 / 2.0) - 1.5;
+    let outer_r = inner_r + pad as f32 - 1.0;
+
+    let mut out = RgbaImage::new(out_w, out_h);
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let dx = x as f32 + 0.5 - cx;
+            let dy = y as f32 + 0.5 - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist <= inner_r - 1.0 {
+                let px = rgb.get_pixel(x - pad, y - pad);
+                out.put_pixel(x, y, image::Rgba([px[0], px[1], px[2], 255]));
+            } else if dist <= inner_r + 1.0 {
+                let t = ((dist - (inner_r - 1.0)) / 2.0).clamp(0.0, 1.0);
+                let sx = (x.saturating_sub(pad)).min(w - 1);
+                let sy = (y.saturating_sub(pad)).min(h - 1);
+                let px = rgb.get_pixel(sx, sy);
+                let ring = [42u8, 48, 58];
+                let mix = |a: u8, b: u8| (a as f32 * (1.0 - t) + b as f32 * t).round() as u8;
+                out.put_pixel(
+                    x,
+                    y,
+                    image::Rgba([mix(px[0], ring[0]), mix(px[1], ring[1]), mix(px[2], ring[2]), 255]),
+                );
+            } else if dist <= outer_r {
+                let rim_t = ((dist - inner_r) / (outer_r - inner_r)).clamp(0.0, 1.0);
+                let shade = if rim_t > 0.72 && rim_t < 0.92 {
+                    [74u8, 84, 102]
+                } else {
+                    [28u8, 32, 40]
+                };
+                let alpha = if dist >= outer_r - 1.5 {
+                    (((outer_r - dist) / 1.5).clamp(0.0, 1.0) * 255.0) as u8
+                } else {
+                    255
+                };
+                out.put_pixel(x, y, image::Rgba([shade[0], shade[1], shade[2], alpha]));
+            }
+        }
+    }
+    out
 }
 
 /// Apply circular bezel mask to an RGB image (returning RGBA with transparent corners)

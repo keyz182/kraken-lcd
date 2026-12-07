@@ -50,6 +50,140 @@ struct VideoImportDialog {
 }
 
 pub fn run_settings_ui() -> Result<()> {
+    run_settings_ui_inner(None)
+}
+
+pub fn run_screenshot_capture(out_dir: &Path) -> Result<()> {
+    fs::create_dir_all(out_dir)?;
+    export_lcd_screen_gallery(out_dir)?;
+    run_settings_ui_inner(Some(out_dir.to_path_buf()))
+}
+
+fn export_lcd_screen_gallery(out_dir: &Path) -> Result<()> {
+    use crate::desktop::NowPlayingInfo;
+    use crate::render::render_bezel_frame;
+    use crate::telemetry::{GpuTelemetry, HistoryPoint};
+
+    let cfg = Config::load().unwrap_or_default();
+    let renderer = Renderer::new(&cfg.appearance.font_path)?;
+    let app = &cfg.appearance;
+    let size = (320, 320);
+
+    let mut tel = SystemTelemetry::default();
+    tel.cpu_temp = Some(64.0);
+    tel.gpu_temp = Some(51.0);
+    tel.cpu_pct = Some(28.0);
+    tel.cpu_watts = Some(68.0);
+    tel.ram_used_gb = Some(34.0);
+    tel.ram_total_gb = Some(64.0);
+    tel.ram_pct = Some(53.0);
+    tel.gpu = GpuTelemetry {
+        edge_c: Some(51.0),
+        junction_c: Some(64.0),
+        mem_c: Some(68.0),
+        power_w: Some(145.0),
+        power_cap_w: Some(330.0),
+        busy_pct: Some(62.0),
+        sclk_mhz: Some(2340),
+        mclk_mhz: Some(1249),
+        fan_rpm: Some(1420),
+        vram_used_gb: Some(7.4),
+        vram_total_gb: Some(20.0),
+    };
+    tel.kraken.coolant_c = Some(36.4);
+    tel.kraken.pump_rpm = Some(2840);
+    tel.kraken.pump_duty = Some(88.0);
+    tel.kraken.fan_rpm = Some(1440);
+    tel.kraken.fan_duty = Some(72.0);
+
+    let history: Vec<HistoryPoint> = (0..60)
+        .map(|i| {
+            let t = i as f32 / 59.0;
+            let wave = (t * 9.0).sin() * 4.5;
+            HistoryPoint {
+                cpu_c: Some(54.0 + t * 18.0 + wave),
+                gpu_c: Some(42.0 + t * 14.0 + (t * 6.0).cos() * 2.5),
+                coolant_c: Some(33.5 + t * 3.2),
+                cpu_pct: Some(25.0 + t * 35.0),
+                gpu_watts: Some(50.0 + t * 120.0),
+            }
+        })
+        .collect();
+
+    let media = NowPlayingInfo {
+        playing: true,
+        player: "Music Assistant".into(),
+        title: "Slim Pickens Does The Right Thing".into(),
+        artist: "The Offspring".into(),
+        album: "Days Go By".into(),
+        art_path: None,
+    };
+
+    let notif = NotificationPayload {
+        title: "Build Passed".into(),
+        body: "11 tests ok in 0.05s".into(),
+        duration_secs: 6.0,
+        accent: [80, 210, 120],
+    };
+
+    let mut alert_tel = tel.clone();
+    alert_tel.cpu_temp = Some(98.0);
+
+    let shots: Vec<(&str, image::RgbImage)> = vec![
+        ("lcd-radial-gauges.png", renderer.render_radial_gauges(app, &tel, size)),
+        ("lcd-sparkline.png", renderer.render_sparkline(app, &tel, &history, size)),
+        ("lcd-gpu.png", renderer.render_gpu_details(app, &tel, size)),
+        ("lcd-system-load.png", renderer.render_system_load(app, &tel, size)),
+        ("lcd-temps.png", renderer.render_temps(app, &tel, size)),
+        ("lcd-fans.png", renderer.render_fans(app, &tel, size)),
+        ("lcd-clock-digital.png", renderer.render_clock(app, &tel, false, true, size)),
+        ("lcd-clock-analog.png", renderer.render_clock(app, &tel, true, true, size)),
+        ("lcd-now-playing.png", renderer.render_now_playing(app, Some(&media), size)),
+        ("lcd-notify.png", renderer.render_notification(app, &notif, size)),
+        ("lcd-thermal-alert.png", renderer.render_thermal_alert(app, "CPU 98°C", &alert_tel, size)),
+    ];
+
+    for (name, rgb) in shots {
+        let framed = render_bezel_frame(&rgb);
+        framed.save(out_dir.join(name))?;
+    }
+    Ok(())
+}
+
+struct AutoCapture {
+    out_dir: std::path::PathBuf,
+    steps: Vec<(Tab, &'static str, ScreenKind)>,
+    step_idx: usize,
+    frames_waited: u32,
+    requested: bool,
+}
+
+impl AutoCapture {
+    fn new(out_dir: std::path::PathBuf) -> Self {
+        Self {
+            out_dir,
+            steps: vec![
+                (Tab::Screens, "ui-screens.png", ScreenKind::RadialGauges),
+                (Tab::DisplayPower, "ui-display-power.png", ScreenKind::Sparkline),
+                (Tab::Profiles, "ui-profiles.png", ScreenKind::GpuDetails),
+                (Tab::SensorsCooling, "ui-sensors-cooling.png", ScreenKind::SystemLoad),
+                (
+                    Tab::Appearance,
+                    "ui-appearance.png",
+                    ScreenKind::Clock {
+                        analog: true,
+                        hour_24: true,
+                    },
+                ),
+            ],
+            step_idx: 0,
+            frames_waited: 0,
+            requested: false,
+        }
+    }
+}
+
+fn run_settings_ui_inner(capture_dir: Option<std::path::PathBuf>) -> Result<()> {
     let focus_flag = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
     let sock_path = Config::settings_socket_path();
@@ -96,7 +230,13 @@ pub fn run_settings_ui() -> Result<()> {
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             install_system_fallback_fonts(&cc.egui_ctx);
-            Ok(Box::new(SettingsApp::new(focus_flag)))
+            if capture_dir.is_some() {
+                cc.egui_ctx.style_mut(|s| {
+                    s.interaction.tooltip_delay = 3600.0;
+                    s.interaction.show_tooltips_only_when_still = true;
+                });
+            }
+            Ok(Box::new(SettingsApp::new(focus_flag, capture_dir)))
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {e}"));
@@ -162,10 +302,11 @@ struct SettingsApp {
 
     last_poll: Instant,
     status_message: Option<(String, bool, Instant)>,
+    auto_capture: Option<AutoCapture>,
 }
 
 impl SettingsApp {
-    fn new(focus_requested: Arc<AtomicBool>) -> Self {
+    fn new(focus_requested: Arc<AtomicBool>, capture_dir: Option<std::path::PathBuf>) -> Self {
         let config = Config::load().unwrap_or_default();
         let renderer = Renderer::new(&config.appearance.font_path).ok();
         let mut local_collector = TelemetryCollector::new();
@@ -191,6 +332,7 @@ impl SettingsApp {
             new_profile_name: String::new(),
             last_poll: Instant::now() - Duration::from_secs(10),
             status_message: None,
+            auto_capture: capture_dir.map(AutoCapture::new),
         };
         app.refresh_sensors();
         app.poll_daemon();
@@ -1828,6 +1970,56 @@ impl eframe::App for SettingsApp {
         if self.focus_requested.swap(false, Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
+        // Automated screenshot capture state machine (for `--capture-screenshots`)
+        if let Some(cap) = self.auto_capture.as_mut() {
+            let screenshot_img = ctx.input(|i| {
+                i.events.iter().find_map(|e| {
+                    if let egui::Event::Screenshot { image, .. } = e {
+                        Some(Arc::clone(image))
+                    } else {
+                        None
+                    }
+                })
+            });
+
+            if let Some(img) = screenshot_img {
+                if let Some((_, filename, _)) = cap.steps.get(cap.step_idx) {
+                    let w = img.width() as u32;
+                    let h = img.height() as u32;
+                    let raw: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                    if let Some(rgba) = image::RgbaImage::from_raw(w, h, raw) {
+                        let _ = rgba.save(cap.out_dir.join(filename));
+                    }
+                }
+                cap.step_idx += 1;
+                cap.frames_waited = 0;
+                cap.requested = false;
+            }
+
+            if cap.step_idx >= cap.steps.len() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+
+            let (want_tab, _, want_kind) = cap.steps[cap.step_idx].clone();
+            self.tab = want_tab;
+            if let Some(s) = self
+                .config
+                .screens
+                .iter()
+                .find(|s| std::mem::discriminant(&s.kind) == std::mem::discriminant(&want_kind))
+            {
+                self.follow_active_screen = false;
+                self.preview_screen_id = Some(s.id.clone());
+            }
+            cap.frames_waited += 1;
+            if cap.frames_waited >= 6 && !cap.requested {
+                cap.requested = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+            ctx.request_repaint();
         }
 
         if self.last_poll.elapsed() >= Duration::from_secs(2) {

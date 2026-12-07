@@ -90,6 +90,10 @@ struct Cli {
     /// Ask the running daemon to reload config.toml
     #[arg(long)]
     reload: bool,
+
+    /// Render LCD showcase images and capture all Settings UI tabs into DIR
+    #[arg(long, hide = true)]
+    capture_screenshots: Option<std::path::PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -102,6 +106,10 @@ fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+
+    if let Some(dir) = cli.capture_screenshots {
+        return ui::run_screenshot_capture(&dir);
+    }
 
     if cli.settings {
         return run_settings_single_instance();
