@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kraken LCD Settings
+Comment=Configure NZXT Kraken Z LCD screens, sensors, profiles, and brightness
+Exec=/home/keyz/.local/bin/kraken-lcd --settings
+Icon=kraken-lcd
+Terminal=false
+Categories=System;Settings;HardwareSettings;
+Keywords=nzxt;kraken;lcd;cooling;temperature;gif;

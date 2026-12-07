@@ -1,0 +1,13 @@
+[Unit]
+Description=NZXT Kraken Z LCD screen cycler & system tray
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/kraken-lcd
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
